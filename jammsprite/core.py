@@ -107,6 +107,72 @@ def invert_ramp(ramp: str) -> str:
     return ramp[:1] + ramp[1:][::-1]
 
 
+#: Detail modes. ``tone`` maps brightness to a glyph (the classic look).
+#: ``edges`` does the same, then swaps outline and strong inner edges for
+#: ``| / - \\`` so lines follow the shape. ``braille`` packs 2x4 dots into every
+#: cell (8x the detail) using Unicode braille patterns.
+DETAILS = ("tone", "edges", "braille")
+EDGE_GLYPHS = "|/-\\"
+_BRAILLE_BITS = ((0x01, 0x08), (0x02, 0x10), (0x04, 0x20), (0x40, 0x80))  # [row][col]
+
+
+def is_braille(ch: str) -> bool:
+    return "\u2800" <= ch <= "\u28ff"
+
+
+def edge_glyphs(L: np.ndarray, inside: np.ndarray, strength: float = 0.9):
+    """Find outline + strong inner edges on a cell grid. Returns (is_edge, glyph)
+    arrays: glyph holds one of ``| / - \\`` running along the edge."""
+    f = np.where(inside, 0.35 + 0.65 * (L.astype(np.float32) / 255.0), 0.0).astype(np.float32)
+    p = np.pad(f, 1, mode="edge")
+    gx = (p[:-2, 2:] + 2 * p[1:-1, 2:] + p[2:, 2:]) - (p[:-2, :-2] + 2 * p[1:-1, :-2] + p[2:, :-2])
+    gy = (p[2:, :-2] + 2 * p[2:, 1:-1] + p[2:, 2:]) - (p[:-2, :-2] + 2 * p[:-2, 1:-1] + p[:-2, 2:])
+    pin = np.pad(inside, 1, mode="constant", constant_values=False)
+    rim = inside & ~(pin[:-2, 1:-1] & pin[2:, 1:-1] & pin[1:-1, :-2] & pin[1:-1, 2:])
+    is_edge = inside & (rim | (np.hypot(gx, gy) >= strength))
+    ang = np.degrees(np.arctan2(gy, gx)) % 180.0          # gradient direction; the edge runs across it
+    k = np.zeros(L.shape, dtype=np.int8)                  # 0 '|'  1 '/'  2 '-'  3 '\\'
+    k[(ang >= 22.5) & (ang < 67.5)] = 1
+    k[(ang >= 67.5) & (ang < 112.5)] = 2
+    k[(ang >= 112.5) & (ang < 157.5)] = 3
+    return is_edge, np.array(list(EDGE_GLYPHS), dtype="<U1")[k]
+
+
+def place_braille(Lh: np.ndarray, Mh: np.ndarray, C: np.ndarray, ox: int, oy: int, cfg: Config) -> dict:
+    """Braille detail: ``Lh``/``Mh`` are luminance and mask at 2x (wide) by 4x
+    (tall) the cell grid; ``C`` is colour at cell size. Bright dots are raised.
+    Shading uses Floyd-Steinberg unless ``cfg.dither`` is ``ordered``."""
+    dh, dw = Lh.shape[0] // 4, Lh.shape[1] // 2
+    Lh, Mh = Lh[:dh * 4, :dw * 2], Mh[:dh * 4, :dw * 2]
+    inside = Mh >= 128
+    t = Lh.astype(np.float32) / 255.0
+    inv_g = 1.0 / cfg.gamma if cfg.gamma and cfg.gamma > 0 else 1.0
+    if inv_g != 1.0:
+        t = t ** inv_g
+    on = (quantize_levels(t, inside, 2, "ordered" if cfg.dither == "ordered" else "floyd") > 0) & inside
+    chars = [[" "] * cfg.cols for _ in range(cfg.rows)]
+    colors = [[None] * cfg.cols for _ in range(cfg.rows)]
+    ins4 = inside.reshape(dh, 4, dw, 2)
+    on4 = on.reshape(dh, 4, dw, 2)
+    t4 = np.where(inside, t, -1.0).reshape(dh, 4, dw, 2)
+    bits = np.zeros((dh, dw), dtype=np.int32)
+    for r in range(4):
+        for c in range(2):
+            bits |= np.where(on4[:, r, :, c], _BRAILLE_BITS[r][c], 0)
+    cell_in = ins4.sum(axis=(1, 3)) >= 2
+    best = t4.transpose(0, 2, 1, 3).reshape(dh, dw, 8).argmax(axis=2)      # brightest dot, for dark cells
+    flat_bits = np.array([_BRAILLE_BITS[i // 2][i % 2] for i in range(8)])
+    bits = np.where(cell_in & (bits == 0), flat_bits[best], bits)          # the subject never has holes
+    ys, xs = np.nonzero(cell_in)
+    for y, x in zip(ys.tolist(), xs.tolist()):
+        gy, gx = y + oy, x + ox
+        if 0 <= gy < cfg.rows and 0 <= gx < cfg.cols:
+            chars[gy][gx] = chr(0x2800 + int(bits[y, x]))
+            r, g, b = (int(v) for v in C[y, x])
+            colors[gy][gx] = f"{r},{g},{b}"
+    return {"chars": ["".join(r) for r in chars], "colors": colors}
+
+
 # ------------------------------------------------------------------ config ---
 @dataclass
 class Config:
@@ -116,6 +182,7 @@ class Config:
     ramp: str = " .:-=+ox*scaeX#%@&"        # dark -> bright
     gamma: float = 1.0       # tone curve: >1 brightens midtones (denser), <1 deepens
     dither: str = "none"     # "none" | "ordered" (Bayer 4x4) | "floyd" (Floyd-Steinberg)
+    detail: str = "tone"     # "tone" | "edges" (outlines follow the shape) | "braille" (2x4 dots per cell)
     pad_x: int = 9           # in-grid margin so tail/paws never clip
     pad_top: int = 5
     pad_bot: int = 4
@@ -338,6 +405,11 @@ def frame_to_ascii(img: Image.Image, cfg: Config):
     C = np.asarray(Image.fromarray(crop_rgb.astype(np.uint8)).resize((dw, dh), Image.LANCZOS))
 
     ox, oy = round((cfg.cols - dw) / 2), cfg.rows - cfg.pad_bot - dh
+    if cfg.detail == "braille":
+        hi = (dw * 2, dh * 4)
+        Lh = np.asarray(Image.fromarray(norm).convert("L").resize(hi, Image.LANCZOS))
+        Mh = np.asarray(Image.fromarray((crop_m * 255).astype(np.uint8)).resize(hi, Image.LANCZOS))
+        return place_braille(Lh, Mh, C, ox, oy, cfg)
     return place_on_grid(L, M, C, ox, oy, cfg)
 
 
@@ -367,6 +439,9 @@ def place_on_grid(L: np.ndarray, M: np.ndarray, C: np.ndarray, ox: int, oy: int,
         sub_c = C[sy0:sy1, sx0:sx1].astype(np.int32)
         ys, xs = np.nonzero(sub_in)
         glyphs = ramp_arr[sub_idx[ys, xs]]
+        if cfg.detail == "edges":
+            is_edge, eg = edge_glyphs(L, inside)
+            glyphs = np.where(is_edge[sy0:sy1, sx0:sx1][ys, xs], eg[sy0:sy1, sx0:sx1][ys, xs], glyphs)
         rgb = sub_c[ys, xs]
         gys, gxs = (ys + oy + sy0).tolist(), (xs + ox + sx0).tolist()
         for y, x, g, (r, gg, b) in zip(gys, gxs, glyphs.tolist(), rgb.tolist()):
@@ -454,6 +529,20 @@ def _font(size):
     return ImageFont.load_default()
 
 
+def _draw_glyph(d, px, py, c, cw, ch, font, fill):
+    """Draw one cell. Braille is drawn as real dots so it looks the same with any font."""
+    if not is_braille(c):
+        d.text((px, py), c, font=font, fill=fill)
+        return
+    bits = ord(c) - 0x2800
+    dw_, dh_ = max(1, cw // 2), max(1, ch // 4)
+    for r in range(4):
+        for k in range(2):
+            if bits & _BRAILLE_BITS[r][k]:
+                x0, y0 = px + (k * cw) // 2, py + (r * ch) // 4
+                d.rectangle([x0, y0, x0 + dw_ - 1, y0 + dh_ - 1], fill=fill)
+
+
 def render_gif(frames, cfg, path, color=False, duration=120, cw=4, ch=8):
     f = _font(8)
     imgs = []
@@ -469,7 +558,7 @@ def render_gif(frames, cfg, path, color=False, duration=120, cw=4, ch=8):
                 fill = cfg.fg
                 if color and col and col[x]:
                     fill = tuple(int(v) for v in col[x].split(","))
-                d.text((x * cw, y * ch), c, font=f, fill=fill)
+                _draw_glyph(d, x * cw, y * ch, c, cw, ch, f, fill)
         imgs.append(img)
     imgs[0].save(path, save_all=True, append_images=imgs[1:], duration=duration, loop=0, disposal=2)
 
@@ -496,7 +585,7 @@ def render_sheet(frames, cfg, path, title, cols=5, cw=3, ch=6, color=False):
                 fill = cfg.fg
                 if color and col and col[x]:
                     fill = tuple(int(v) for v in col[x].split(","))
-                d.text((cx + x * cw, cy + y * ch), c, font=small, fill=fill)
+                _draw_glyph(d, cx + x * cw, cy + y * ch, c, cw, ch, small, fill)
     s.save(path)
 
 
