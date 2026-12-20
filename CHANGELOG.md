@@ -3,6 +3,18 @@
 All notable changes to JAMMSPRITE are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [SemVer](https://semver.org/).
 
+## 1.4.0 — 2026-12-20
+
+### Added
+- **Detail modes** (`--detail`, and a Detail menu in the web app):
+  - `edges` — the outline and strong inner edges are drawn with `| / - \` so lines follow the shape; the fill keeps its tone glyphs.
+  - `braille` — every cell holds 2x4 dots (Unicode braille), 8x the detail of one glyph. Shading uses Floyd-Steinberg, or Bayer with `--dither ordered`.
+- GIF, sprite sheet and web previews draw braille as real dots, so they look the same with any font.
+- New API: `DETAILS`, `edge_glyphs`, `place_braille`, `Config.detail`.
+
+### Notes
+- Text exports (HTML, SVG, ANSI, copy as text) of braille sprites depend on the viewer's font having braille glyphs.
+
 ## [1.3.0] — 2026-10-13
 
 ### Added

@@ -3,6 +3,7 @@ import json
 
 import numpy as np
 import pytest
+from PIL import Image
 
 from jammsprite import core
 
@@ -468,3 +469,77 @@ def test_cli_preview_missing_file_exits_nonzero():
     with pytest.raises(SystemExit) as exc:
         main(["preview", "/nonexistent/x.frames.json"])
     assert exc.value.code != 0
+
+
+# ------------------------------------------------------------ detail modes ---
+def _disc(n=40, r=14):
+    yy, xx = np.mgrid[0:n, 0:n]
+    return (((xx - n / 2) ** 2 + (yy - n / 2) ** 2) <= r * r)
+
+
+def test_edges_outline_follows_the_shape():
+    m = _disc()
+    L = np.full(m.shape, 128, np.uint8)
+    C = np.zeros(m.shape + (3,), np.uint8)
+    cfg = core.Config(cols=40, rows=40, detail="edges")
+    fr = core.place_on_grid(L, (m * 255).astype(np.uint8), C, 0, 0, cfg)
+    rows = fr["chars"]
+    ys, xs = np.nonzero(m)
+    top, left = rows[ys.min()][20], rows[20][xs.min()]
+    assert top == "-" and left == "|"
+    assert rows[20][xs.max()] == "|" and rows[ys.max()][20] == "-"
+    assert rows[20][20] not in core.EDGE_GLYPHS                  # flat middle keeps its tone glyph
+    seen = {rows[y][x] for y, x in zip(ys, xs)}
+    assert {"/", "\\"} <= seen                                   # diagonals appear on the curve
+    tone = core.place_on_grid(L, (m * 255).astype(np.uint8), C, 0, 0, core.Config(cols=40, rows=40))
+    assert [[c != " " for c in r] for r in rows] == [[c != " " for c in r] for r in tone["chars"]]
+
+
+def test_edges_marks_inner_contrast():
+    L = np.zeros((20, 20), np.uint8)
+    L[:, 10:] = 255
+    M = np.full((20, 20), 255, np.uint8)
+    fr = core.place_on_grid(L, M, np.zeros((20, 20, 3), np.uint8), 0, 0, core.Config(cols=20, rows=20, detail="edges"))
+    assert fr["chars"][10][9] == "|" or fr["chars"][10][10] == "|"
+    assert fr["chars"][10][4] not in core.EDGE_GLYPHS
+
+
+def test_braille_packs_dots_and_never_leaves_holes():
+    cfg = core.Config(cols=12, rows=6, detail="braille")
+    Lh = np.zeros((24, 24), np.uint8)
+    Lh[:, :8] = 255                                              # bright left third, black elsewhere
+    Mh = np.full((24, 24), 255, np.uint8)
+    C = np.full((6, 12, 3), 9, np.uint8)
+    fr = core.place_braille(Lh, Mh, C, 0, 0, cfg)
+    assert all(core.is_braille(c) for row in fr["chars"] for c in row)
+    assert fr["chars"][2][1] == "\u28ff"                         # fully bright cell = all 8 dots
+    assert bin(ord(fr["chars"][2][8]) - 0x2800).count("1") == 1  # black cell keeps one dot, not a hole
+    assert fr["colors"][0][0] == "9,9,9"
+    Mh[:, 12:] = 0
+    fr = core.place_braille(Lh, Mh, C, 0, 0, cfg)
+    assert fr["chars"][2][6:] == " " * 6 and fr["colors"][2][7] is None
+
+
+def test_braille_dot_positions():
+    cfg = core.Config(cols=1, rows=1, detail="braille")
+    for (r, c), bit in {(0, 0): 0x01, (3, 1): 0x80, (3, 0): 0x40, (0, 1): 0x08}.items():
+        Lh = np.zeros((4, 2), np.uint8)
+        Lh[r, c] = 255
+        fr = core.place_braille(Lh, np.full((4, 2), 255, np.uint8), np.zeros((1, 1, 3), np.uint8), 0, 0, cfg)
+        assert ord(fr["chars"][0][0]) - 0x2800 == bit
+
+
+def test_render_gif_draws_braille_as_dots(tmp_path):
+    cfg = core.Config(cols=2, rows=1)
+    fr = {"chars": ["\u28ff\u2801"], "colors": [[None, None]]}
+    out = tmp_path / "b.gif"
+    core.render_gif([fr], cfg, str(out))
+    im = np.asarray(Image.open(out).convert("RGB")).astype(int)
+    lit = (np.abs(im - np.array(cfg.bg)).sum(axis=2) > 60)
+    assert lit[:, :4].all() and lit[:2, 4:6].all() and not lit[2:, 4:].any()
+
+
+def test_cli_accepts_detail():
+    from jammsprite import cli
+    a = cli.build_parser().parse_args(["x.png", "--detail", "braille"])
+    assert a.detail == "braille"

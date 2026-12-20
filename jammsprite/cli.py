@@ -51,6 +51,9 @@ def build_parser() -> argparse.ArgumentParser:
                     help="flip the ramp dark<->bright (light-on-dark subjects)")
     ap.add_argument("--dither", choices=core.DITHERS, default="none",
                     help="brightness->glyph dithering: none (default), ordered (Bayer 4x4), floyd (Floyd-Steinberg)")
+    ap.add_argument("--detail", choices=core.DETAILS, default="tone",
+                    help="tone (default), edges (outlines drawn with | / - \\ following the shape), "
+                         "braille (2x4 dots per cell, 8x the detail)")
     ap.add_argument("--start", type=float, default=0.0, help="video: window start (s)")
     ap.add_argument("--dur", type=float, default=0.0, help="video: window length (s), 0 = whole clip")
     ap.add_argument("--fps", type=float, default=6.0, help="video: sampling rate")
@@ -121,7 +124,7 @@ def main(argv=None):
         return preview_main(argv[1:])
     a = build_parser().parse_args(argv)
 
-    cfg = core.Config(cols=a.cols, rows=a.rows, model=a.model, gamma=a.gamma, dither=a.dither)
+    cfg = core.Config(cols=a.cols, rows=a.rows, model=a.model, gamma=a.gamma, dither=a.dither, detail=a.detail)
     # Glyph ramp: explicit --ramp wins, else a named/literal --charset, else default.
     if a.ramp:
         cfg.ramp = a.ramp

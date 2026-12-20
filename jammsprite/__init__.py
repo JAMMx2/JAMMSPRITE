@@ -1,6 +1,6 @@
 """JAMMSPRITE — turn real video or photos into clean, animated ASCII sprites."""
 
-__version__ = "1.3.0"
+__version__ = "1.4.0"
 
 __all__ = [
     "__version__",
@@ -8,6 +8,10 @@ __all__ = [
     "TINTS",
     "CHARSETS",
     "DITHERS",
+    "DETAILS",
+    "edge_glyphs",
+    "place_braille",
+    "place_on_grid",
     "clean_mask",
     "dedupe_frames",
     "despeckle",
