@@ -22,7 +22,7 @@ rendered in phosphor-green ASCII.
 
 ## ⚡ Use it in your browser — zero install
 
-**[Download index.html](https://github.com/JAMMx2/JAMMSPRITE/raw/main/index.html)** → double-click it. That's the whole install.
+**[Open it in your browser](https://jammx2.github.io/JAMMSPRITE/)**, or **[download index.html](https://github.com/JAMMx2/JAMMSPRITE/raw/main/index.html)** and double-click it. That's the whole install.
 
 **JAMMSPRITE Web** is the entire pipeline in one offline HTML file:
 
@@ -175,8 +175,8 @@ Each run writes to `./out/` (override with `--out`):
 
 ## Preview in your browser — or your terminal
 
-Open [`tools/player.html`](tools/player.html) in a browser (grab a local copy —
-GitHub shows HTML as source) — no install, no server — and drop any
+Open **[the player](https://jammx2.github.io/JAMMSPRITE/tools/player.html)** in your browser (or grab a local copy of
+[`tools/player.html`](tools/player.html)) — no install, no server — and drop any
 `*.frames.json` on it. You get play/pause, an fps slider, flip, full-colour
 mode, and a live tint picker. Handy for checking a sprite before wiring it into
 an engine.
