@@ -118,6 +118,9 @@ footer{padding:6px 16px; border-top:1px solid var(--edge); color:var(--fg-faint)
 
     <h3>Glyphs</h3>
     <div class="row"><span class="lab">Style</span><select id="charset"></select></div>
+    <div class="row"><span class="lab">Detail</span><select id="detail">
+      <option value="tone">tone (classic)</option><option value="edges">edges (outlines follow the shape)</option><option value="braille">braille (8x dots)</option>
+    </select></div>
     <div class="row"><span class="lab">Gamma</span><input type="range" id="gamma" min="40" max="250" value="100"><span class="num" id="gammaN">1.0</span></div>
     <div class="row"><span class="lab">Dither</span><select id="dither">
       <option value="none">none</option><option value="ordered">ordered (Bayer 4x4)</option><option value="floyd">floyd (error diffusion)</option>
@@ -495,11 +498,12 @@ function frameToAscii(srcCanvas, cfg){
     cid.data[p*4]=img[so]; cid.data[p*4+1]=img[so+1]; cid.data[p*4+2]=img[so+2]; cid.data[p*4+3]=255;
   }
   lx.putImageData(lid,0,0); mx.putImageData(mid,0,0); cx2.putImageData(cid,0,0);
-  function shrink(c){
-    var s=document.createElement("canvas"); s.width=dw; s.height=dh;
+  function shrink(c,tw,th){
+    tw=tw||dw; th=th||dh;
+    var s=document.createElement("canvas"); s.width=tw; s.height=th;
     var sx=s.getContext("2d"); sx.imageSmoothingEnabled=true; sx.imageSmoothingQuality="high";
-    sx.drawImage(c,0,0,dw,dh);
-    return sx.getImageData(0,0,dw,dh).data;
+    sx.drawImage(c,0,0,tw,th);
+    return sx.getImageData(0,0,tw,th).data;
   }
   var Ld=shrink(lc), Md=shrink(mc), Cd=shrink(cc);
   // place on grid: centered, feet on the floor
@@ -516,22 +520,64 @@ function frameToAscii(srcCanvas, cfg){
     var qi=q*4; inside[q]=Md[qi]>=128?1:0;
     var tv=Ld[qi]/255; if(invG!==1) tv=Math.pow(tv,invG); tt[q]=tv;
   }
+  if(cfg.detail==="braille"){
+    // 2x4 dots per cell: bright dots raised, Floyd-Steinberg shading unless ordered is chosen
+    var hw=dw*2, hh=dh*4, Lh=shrink(lc,hw,hh), Mh=shrink(mc,hw,hh);
+    var th=new Float32Array(hw*hh), ih=new Uint8Array(hw*hh);
+    for(var hq=0;hq<hw*hh;hq++){ ih[hq]=Mh[hq*4]>=128?1:0; var hv=Lh[hq*4]/255; if(invG!==1) hv=Math.pow(hv,invG); th[hq]=hv; }
+    var on=quantizeLevels(th,ih,hw,hh,2,cfg.dither==="ordered"?"ordered":"floyd");
+    for(var by=0;by<dh;by++) for(var bx=0;bx<dw;bx++){
+      var bits=0, cnt2=0, best=-1, bestBit=0;
+      for(var r=0;r<4;r++) for(var k=0;k<2;k++){
+        var hi2=(by*4+r)*hw+bx*2+k; if(!ih[hi2]) continue;
+        cnt2++; if(on[hi2]>0) bits|=BRAILLE_BITS[r][k];
+        if(th[hi2]>best){ best=th[hi2]; bestBit=BRAILLE_BITS[r][k]; }
+      }
+      if(cnt2<2) continue;
+      if(!bits) bits=bestBit;                       // the subject never has holes
+      var byy=oy+by, bxx=ox+bx, bi=(by*dw+bx)*4;
+      if(byy>=0&&byy<cfg.rows&&bxx>=0&&bxx<cfg.cols){
+        chars[byy][bxx]=String.fromCharCode(0x2800+bits);
+        colors[byy][bxx]=Cd[bi]+","+Cd[bi+1]+","+Cd[bi+2];
+      }
+    }
+  } else {
   var levels=quantizeLevels(tt,inside,dw,dh,span+1,cfg.dither||"none");
+  var edge=cfg.detail==="edges"?edgeGlyphs(Ld,inside,dw,dh):null;
   for(var dy=0;dy<dh;dy++) for(var dx=0;dx<dw;dx++){
     var di=(dy*dw+dx)*4;
     if(!inside[dy*dw+dx]) continue;
     var idx=1+levels[dy*dw+dx];                   // 1.. → never blank (SOLID FILL)
     var ggy=oy+dy, ggx=ox+dx;
     if(ggy>=0&&ggy<cfg.rows&&ggx>=0&&ggx<cfg.cols){
-      chars[ggy][ggx]=ramp[idx];
+      chars[ggy][ggx]=(edge&&edge[dy*dw+dx])?edge[dy*dw+dx]:ramp[idx];
       colors[ggy][ggx]=Cd[di]+","+Cd[di+1]+","+Cd[di+2];
     }
   }
   despeckle(chars,colors);
+  }
   if(cfg.flip){
     for(var fy=0;fy<cfg.rows;fy++){ chars[fy].reverse(); colors[fy].reverse(); }
   }
   return {chars:chars.map(function(r){return r.join("");}), colors:colors};
+}
+/* port of edge_glyphs: outline + strong inner edges become | / - \ running along the edge */
+var BRAILLE_BITS=[[0x01,0x08],[0x02,0x10],[0x04,0x20],[0x40,0x80]];
+function edgeGlyphs(Ld,inside,w,h){
+  var f=new Float32Array(w*h), out=new Array(w*h), i;
+  for(i=0;i<w*h;i++) f[i]=inside[i]?0.35+0.65*(Ld[i*4]/255):0;
+  function F(x,y){ return f[clamp(y,0,h-1)*w+clamp(x,0,w-1)]; }
+  function I(x,y){ return x>=0&&y>=0&&x<w&&y<h&&inside[y*w+x]; }
+  for(var y=0;y<h;y++) for(var x=0;x<w;x++){
+    i=y*w+x; if(!inside[i]) continue;
+    var gx=(F(x+1,y-1)+2*F(x+1,y)+F(x+1,y+1))-(F(x-1,y-1)+2*F(x-1,y)+F(x-1,y+1));
+    var gy=(F(x-1,y+1)+2*F(x,y+1)+F(x+1,y+1))-(F(x-1,y-1)+2*F(x,y-1)+F(x+1,y-1));
+    var rim=!(I(x,y-1)&&I(x,y+1)&&I(x-1,y)&&I(x+1,y));
+    if(!rim && Math.sqrt(gx*gx+gy*gy)<0.9) continue;
+    var a=Math.atan2(gy,gx)*180/Math.PI; a=((a%180)+180)%180;
+    out[i]=(a>=22.5&&a<67.5)?"/":((a>=67.5&&a<112.5)?"-":((a>=112.5&&a<157.5)?"\\":"|"));
+  }
+  return out;
 }
 /* port of quantize_levels: brightness t (0..1) → integer level 0..levels-1,
    with optional ordered (Bayer 4x4) or Floyd-Steinberg dithering */
@@ -608,7 +654,11 @@ function renderFrame(fr, cfg){
     for(var gx=0;gx<W;gx++){
       var ch=row[gx]; if(ch===" ") continue;
       if(!flat){ var cs=col[gx]; x.fillStyle=cs?("rgb("+cs+")"):fg; }
-      x.fillText(ch, gx*CW, gy*CH);
+      var cc0=ch.charCodeAt(0);
+      if(cc0>=0x2800&&cc0<=0x28ff){            // braille: draw real dots, same with any font
+        var bb=cc0-0x2800;
+        for(var br=0;br<4;br++) for(var bk=0;bk<2;bk++) if(bb&BRAILLE_BITS[br][bk]) x.fillRect(gx*CW+bk*(CW/2), gy*CH+br*(CH/4), CW/2, CH/4);
+      } else x.fillText(ch, gx*CW, gy*CH);
     }
   }
   return c;
@@ -830,7 +880,7 @@ var S={
   playing:true, fi:0, zoom:1, lastTick:0,
   cfg:{
     cols:150, rows:84, charsetName:"classic", ramp:CHARSETS.classic, invert:false,
-    gamma:1.0, dither:"none", mode:"color", tint:"#7cffb2", bg:"#070b09",
+    gamma:1.0, dither:"none", detail:"tone", mode:"color", tint:"#7cffb2", bg:"#070b09",
     cut:{mode:"auto", tol:42}, maxFrames:16, fps:6, delay:120, flip:false, breathe:false,
     dedupe:false, trim:false
   },
@@ -890,7 +940,7 @@ async function convert(){
     else{ got=await framesFromFile(S.file,{maxFrames:S.cfg.maxFrames,fps:S.cfg.fps,breathe:S.cfg.breathe},pbar); }
     S.name=got.name; S.src=got.frames;
     if(got.srcDelay&&!S.demo){ /* keep user's speed slider as-is; srcDelay informs default only */ }
-    var cfg={cols:S.cfg.cols, rows:S.cfg.rows, ramp:effRamp(), gamma:S.cfg.gamma, dither:S.cfg.dither, cut:S.cfg.cut, flip:S.cfg.flip};
+    var cfg={cols:S.cfg.cols, rows:S.cfg.rows, ramp:effRamp(), gamma:S.cfg.gamma, dither:S.cfg.dither, detail:S.cfg.detail, cut:S.cfg.cut, flip:S.cfg.flip};
     var frames=[], nulls=0;
     for(var i=0;i<S.src.length;i++){
       status("Converting frame "+(i+1)+"/"+S.src.length+"…");
@@ -1113,6 +1163,7 @@ function init(){
   cs.value="classic";
   cs.onchange=function(){ S.cfg.charsetName=this.value; markDirty(); };
   $("#dither").onchange=function(){ S.cfg.dither=this.value; markDirty(); };
+  $("#detail").onchange=function(){ S.cfg.detail=this.value; markDirty(); };
   // tints
   var tw=$("#tints");
   Object.keys(TINTS).forEach(function(k){
@@ -1188,7 +1239,7 @@ init();
 
 /* exposed for tinkerers, game devs and tests */
 window.JAMM={S:S, CHARSETS:CHARSETS, TINTS:TINTS,
-  decodeGif:decodeGif, encodeGif:encodeGif, frameToAscii:frameToAscii,
+  decodeGif:decodeGif, encodeGif:encodeGif, frameToAscii:frameToAscii, edgeGlyphs:edgeGlyphs,
   computeMask:computeMask, cleanMask:cleanMask, renderFrame:renderFrame,
   framesFromFile:framesFromFile, convert:convert, frameText:frameText, invertRamp:invertRamp,
   quantizeLevels:quantizeLevels, dedupeFrames:dedupeFrames, trimFrames:trimFrames,

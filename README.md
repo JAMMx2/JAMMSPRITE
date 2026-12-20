@@ -5,7 +5,7 @@
 [![CI](https://github.com/JAMMx2/JAMMSPRITE/actions/workflows/ci.yml/badge.svg)](https://github.com/JAMMx2/JAMMSPRITE/actions/workflows/ci.yml)
 [![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-2ea44f)](https://github.com/JAMMx2/JAMMSPRITE/blob/main/pyproject.toml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-2ea44f)](LICENSE)
-[![Changelog](https://img.shields.io/badge/changelog-v1.3.0-2ea44f)](CHANGELOG.md)
+[![Changelog](https://img.shields.io/badge/changelog-v1.4.0-2ea44f)](CHANGELOG.md)
 
 Feed it a short clip of a cat walking (or anything), and it gives you back a
 game-ready sprite made entirely of text glyphs — plus an animated preview and a
@@ -119,6 +119,10 @@ jammsprite --list-charsets
 # dither the tonal steps — smooth gradients on short ramps, or a crisp retro grid
 jammsprite walk.mp4 --name walk --charset minimal --dither floyd
 jammsprite cat.png  --name idle --dither ordered
+
+# more depth: outlines that follow the shape, or 8x detail with braille dots
+jammsprite cat.png  --name idle --detail edges
+jammsprite walk.mp4 --name walk --detail braille
 
 # drop repeated frames, crop to the subject (+1 cell), and write every extra format
 jammsprite walk.gif --name walk --dedupe --trim 1 --html --svg --ansi --color
